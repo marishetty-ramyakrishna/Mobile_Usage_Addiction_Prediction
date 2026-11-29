@@ -1,0 +1,14 @@
+stages:
+  mobile_addiction_pipeline:
+    cmd: python main.py
+    deps:
+      - main.py
+      - params.yaml
+      - data/processed/cleaned_mobile_addiction_data.csv
+      - src/data_ingestion/data_ingestion.py
+      - src/data_preprocessing/data_preprocessing.py
+      - src/feature_engineering/feature_engineering.py
+      - src/model_building/model_building.py
+      - src/model_evaluation/model_evaluation.py
+    outs:
+      - models/final_mobile_addiction_model_optuna.joblib

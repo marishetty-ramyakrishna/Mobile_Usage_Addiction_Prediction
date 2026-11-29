@@ -1,0 +1,42 @@
+schema: '2.0'
+stages:
+  mobile_addiction_pipeline:
+    cmd: python main.py
+    deps:
+    - path: data/processed/cleaned_mobile_addiction_data.csv
+      hash: md5
+      md5: 5093956ff225df7d507ab0af0215ec78
+      size: 595229
+    - path: main.py
+      hash: md5
+      md5: 300ebf87fa21d37f09a374ea9f3f8580
+      size: 1645
+    - path: params.yaml
+      hash: md5
+      md5: 5a70e247d0c1a9c877b168abdf4ec51a
+      size: 590
+    - path: src/data_ingestion/data_ingestion.py
+      hash: md5
+      md5: 2caf38177d2ff54806e86374b0a4f661
+      size: 708
+    - path: src/data_preprocessing/data_preprocessing.py
+      hash: md5
+      md5: d5b2a5bd88f72714bba6ffea267b6d4a
+      size: 2041
+    - path: src/feature_engineering/feature_engineering.py
+      hash: md5
+      md5: 453c5d092e6c31dae18ef97591d14b92
+      size: 1654
+    - path: src/model_building/model_building.py
+      hash: md5
+      md5: e1a99a625633faaba81f101deaa83d81
+      size: 5596
+    - path: src/model_evaluation/model_evaluation.py
+      hash: md5
+      md5: 833108bd6a50d255d69761a3085da03a
+      size: 1064
+    outs:
+    - path: models/final_mobile_addiction_model_optuna.joblib
+      hash: md5
+      md5: 73ac0016dcb75b5a921a84c698488fef
+      size: 12655060

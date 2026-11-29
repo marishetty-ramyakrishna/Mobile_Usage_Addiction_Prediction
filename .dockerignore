@@ -1,0 +1,11 @@
+myenv/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.git/
+.dvc/tmp/
+mlruns/
+.vscode/
+.idea/

@@ -1,0 +1,39 @@
+
+random_state: 42
+
+data:
+  test_size: 0.20
+  target_column: addiction_level
+
+feature_selection:
+  correlation_threshold: 0.90
+  max_features: 10
+
+model:
+  type: RandomForestRegressor
+  n_trials: 30
+  cv_folds: 5
+  scoring: neg_root_mean_squared_error
+
+hyperparameters:
+  n_estimators:
+    min: 100
+    max: 500
+    step: 50
+
+  max_depth:
+    values: [null, 5, 10, 15, 20, 30]
+
+  min_samples_split:
+    min: 2
+    max: 20
+
+  min_samples_leaf:
+    min: 1
+    max: 10
+
+  max_features:
+    values: [1.0, sqrt, 0.8]
+
+  bootstrap:
+    values: [true, false]
