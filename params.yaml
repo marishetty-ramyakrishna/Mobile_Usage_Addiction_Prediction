@@ -11,7 +11,7 @@ feature_selection:
 
 model:
   type: RandomForestRegressor
-  n_trials: 30
+  n_trials: 20
   cv_folds: 5
   scoring: neg_root_mean_squared_error
 

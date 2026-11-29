@@ -13,7 +13,7 @@ stages:
       size: 1645
     - path: params.yaml
       hash: md5
-      md5: 5a70e247d0c1a9c877b168abdf4ec51a
+      md5: 8373966ce8e9016635d94776f0db7efb
       size: 590
     - path: src/data_ingestion/data_ingestion.py
       hash: md5
@@ -38,5 +38,5 @@ stages:
     outs:
     - path: models/final_mobile_addiction_model_optuna.joblib
       hash: md5
-      md5: 73ac0016dcb75b5a921a84c698488fef
-      size: 12655060
+      md5: 957039bed1b8dcf92dd244c4cac62aef
+      size: 77252436
