@@ -1,0 +1,8 @@
+
+services:
+  app:
+    build: .
+    image: mobile-addiction-prediction
+    ports:
+      - "8502:8501"
+    restart: unless-stopped

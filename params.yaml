@@ -1,39 +1,772 @@
 
-random_state: 42
+import sys
+import json
+import time
+import hashlib
+import joblib
+import mlflow
+import numpy as np
+import pandas as pd
 
-data:
-  test_size: 0.20
-  target_column: addiction_level
+from pathlib import Path
+from mlflow.tracking import MlflowClient
 
-feature_selection:
-  correlation_threshold: 0.90
-  max_features: 10
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
 
-model:
-  type: RandomForestRegressor
-  n_trials: 20
-  cv_folds: 5
-  scoring: neg_root_mean_squared_error
+from src.data_ingestion.data_ingestion import load_data
+from src.feature_engineering.feature_engineering import create_features
+from src.data_preprocessing.data_preprocessing import split_data
+from src.model_building.model_building import build_and_compare_models
+from src.model_evaluation.model_evaluation import evaluate_model
 
-hyperparameters:
-  n_estimators:
-    min: 100
-    max: 500
-    step: 50
 
-  max_depth:
-    values: [null, 5, 10, 15, 20, 30]
+MODEL_NAMES = [
+    "Linear_Regression",
+    "Decision_Tree",
+    "Random_Forest_Optuna",
+    "Gradient_Boosting",
+    "SVR",
+    "KNN",
+    "Ridge",
+    "Lasso"
+]
 
-  min_samples_split:
-    min: 2
-    max: 20
+EXPERIMENT_NAME = "Mobile Usage Addiction Prediction"
 
-  min_samples_leaf:
-    min: 1
-    max: 10
 
-  max_features:
-    values: [1.0, sqrt, 0.8]
+# ============================================================
+# 1. COMMON CONFIGURATION
+# ============================================================
 
-  bootstrap:
-    values: [true, false]
+def configure_mlflow(project_root):
+
+    tracking_db = project_root / "mlflow.db"
+
+    mlflow.set_tracking_uri(
+        f"sqlite:///{tracking_db.as_posix()}"
+    )
+
+    mlflow.set_experiment(EXPERIMENT_NAME)
+
+    return MlflowClient()
+
+
+# ============================================================
+# 2. DATA LOADING
+# ============================================================
+
+def prepare_data():
+
+    print("\nLoading dataset...")
+
+    df = load_data()
+
+    print("\nPerforming feature engineering...")
+
+    df = create_features(df)
+
+    print("\nSplitting dataset...")
+
+    X_train, X_test, y_train, y_test = split_data(df)
+
+    return X_train, X_test, y_train, y_test
+
+
+# ============================================================
+# 3. IDENTIFIER GENERATION
+# ============================================================
+
+def make_json_safe(value):
+
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+
+    if isinstance(value, np.generic):
+        return value.item()
+
+    if isinstance(value, dict):
+        return {
+            str(k): make_json_safe(v)
+            for k, v in value.items()
+        }
+
+    if isinstance(value, (list, tuple)):
+        return [make_json_safe(v) for v in value]
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+
+    return repr(value)
+
+
+def create_fingerprint(obj, fitted_attributes=None):
+
+    payload = {
+        "class": obj.__class__.__name__,
+        "parameters": make_json_safe(
+            obj.get_params(deep=False)
+        )
+    }
+
+    if fitted_attributes:
+
+        payload["fitted_state"] = {
+            name: make_json_safe(getattr(obj, name))
+            for name in fitted_attributes
+            if hasattr(obj, name)
+        }
+
+    serialized = json.dumps(
+        payload,
+        sort_keys=True,
+        default=str
+    )
+
+    fingerprint = hashlib.sha256(
+        serialized.encode("utf-8")
+    ).hexdigest()[:12]
+
+    return f"{obj.__class__.__name__}_{fingerprint}"
+
+
+# ============================================================
+# 4. FIND FITTED PREPROCESSING COMPONENTS
+# ============================================================
+
+def find_fitted_estimators(obj, target_class, visited=None):
+
+    if visited is None:
+        visited = set()
+
+    if id(obj) in visited:
+        return []
+
+    visited.add(id(obj))
+
+    found = []
+
+    if isinstance(obj, target_class):
+        found.append(obj)
+
+    if isinstance(obj, Pipeline):
+
+        for step in obj.steps:
+
+            found.extend(
+                find_fitted_estimators(
+                    step[1],
+                    target_class,
+                    visited
+                )
+            )
+
+    elif isinstance(obj, ColumnTransformer):
+
+        for _, transformer, _ in obj.transformers_:
+
+            if transformer not in ("drop", "passthrough"):
+
+                found.extend(
+                    find_fitted_estimators(
+                        transformer,
+                        target_class,
+                        visited
+                    )
+                )
+
+    return found
+
+
+def get_component_ids(model):
+
+    scaler_list = find_fitted_estimators(
+        model,
+        StandardScaler
+    )
+
+    encoder_list = find_fitted_estimators(
+        model,
+        OneHotEncoder
+    )
+
+    if scaler_list:
+
+        scaler_id = create_fingerprint(
+            scaler_list[0],
+            ["mean_", "scale_", "var_", "n_features_in_"]
+        )
+
+    else:
+        scaler_id = "not_used"
+
+    if encoder_list:
+
+        encoder_id = create_fingerprint(
+            encoder_list[0],
+            ["categories_", "drop_idx_", "n_features_in_"]
+        )
+
+    else:
+        encoder_id = "not_used"
+
+    return scaler_id, encoder_id
+
+
+def get_feature_selector_id(artifact):
+
+    selected_features = artifact.get(
+        "selected_features",
+        []
+    )
+
+    serialized = json.dumps(
+        make_json_safe(selected_features),
+        sort_keys=True
+    )
+
+    fingerprint = hashlib.sha256(
+        serialized.encode("utf-8")
+    ).hexdigest()[:12]
+
+    return f"FeatureSelector_{fingerprint}"
+
+
+# ============================================================
+# 5. LOG ADDITIONAL INFORMATION
+# ============================================================
+
+def log_additional_tracking(
+    client,
+    run_id,
+    model,
+    artifact,
+    model_path,
+    X_test
+):
+
+    # Model identifier
+    client.log_param(
+        run_id,
+        "model_id",
+        run_id
+    )
+
+    # Scaler and encoder identifiers
+    scaler_id, encoder_id = get_component_ids(model)
+
+    client.log_param(
+        run_id,
+        "scaler_id",
+        scaler_id
+    )
+
+    client.log_param(
+        run_id,
+        "encoder_id",
+        encoder_id
+    )
+
+    # Feature selector identifier
+    feature_selector_id = get_feature_selector_id(artifact)
+
+    client.log_param(
+        run_id,
+        "feature_selector_id",
+        feature_selector_id
+    )
+
+    # Model size
+    model_size_mb = model_path.stat().st_size / (1024 ** 2)
+
+    client.log_metric(
+        run_id,
+        "model_size_mb",
+        model_size_mb
+    )
+
+    # Warm-up prediction
+    model.predict(X_test.iloc[:1])
+
+    # Measure average prediction time over three runs
+    repetitions = 3
+
+    start_time = time.perf_counter()
+
+    for _ in range(repetitions):
+        predictions = model.predict(X_test)
+
+    elapsed_time = time.perf_counter() - start_time
+
+    test_time = elapsed_time / repetitions
+
+    prediction_time_per_sample = (
+        test_time / len(X_test) * 1000
+    )
+
+    # Log testing time
+    client.log_metric(
+        run_id,
+        "test_time_seconds",
+        test_time
+    )
+
+    client.log_metric(
+        run_id,
+        "prediction_time_per_sample_ms",
+        prediction_time_per_sample
+    )
+
+    client.log_metric(
+        run_id,
+        "test_sample_count",
+        len(X_test)
+    )
+
+    # Training time cannot be reconstructed from old artifacts
+    client.log_param(
+        run_id,
+        "training_time_status",
+        "not_recorded_during_original_training"
+    )
+
+    print("\nTracking information:")
+
+    print("Model ID:", run_id)
+    print("Scaler ID:", scaler_id)
+    print("Encoder ID:", encoder_id)
+    print("Feature Selector ID:", feature_selector_id)
+    print("Model size:", round(model_size_mb, 3), "MB")
+    print("Test time:", round(test_time, 6), "seconds")
+    print(
+        "Prediction time per sample:",
+        round(prediction_time_per_sample, 6),
+        "ms"
+    )
+
+
+# ============================================================
+# 6. UPDATE EXISTING MLFLOW RUNS
+# ============================================================
+
+def update_existing_tracking(
+    project_root,
+    client,
+    X_test
+):
+
+    print("\nUpdating existing MLflow runs.")
+    print("No model training will take place.")
+
+    model_dir = project_root / "models"
+
+    experiment = client.get_experiment_by_name(
+        EXPERIMENT_NAME
+    )
+
+    if experiment is None:
+        raise RuntimeError("MLflow experiment not found.")
+
+    runs = client.search_runs(
+        experiment_ids=[experiment.experiment_id],
+        max_results=1000
+    )
+
+    run_lookup = {}
+
+    # Find the latest existing run for each model
+    for run in runs:
+
+        run_name = run.data.tags.get("mlflow.runName")
+
+        if run_name in MODEL_NAMES:
+
+            previous = run_lookup.get(run_name)
+
+            if (
+                previous is None
+                or run.info.start_time > previous.info.start_time
+            ):
+
+                run_lookup[run_name] = run
+
+    updated_count = 0
+
+    for model_name in MODEL_NAMES:
+
+        print("\n" + "=" * 60)
+        print("Updating:", model_name)
+        print("=" * 60)
+
+        if model_name not in run_lookup:
+
+            print("Existing MLflow run not found. Skipping.")
+            continue
+
+        run = run_lookup[model_name]
+        run_id = run.info.run_id
+
+        model_path = model_dir / f"{model_name}.joblib"
+
+        if not model_path.exists():
+
+            print("Model file missing. Skipping.")
+            continue
+
+        artifact = joblib.load(model_path)
+
+        model = (
+            artifact["model"]
+            if isinstance(artifact, dict)
+            else artifact
+        )
+
+        if not isinstance(artifact, dict):
+
+            print("Expected model artifact dictionary. Skipping.")
+            continue
+
+        log_additional_tracking(
+            client,
+            run_id,
+            model,
+            artifact,
+            model_path,
+            X_test
+        )
+
+        print("\nExisting MLflow run updated:", run_id)
+
+        updated_count += 1
+
+    print("\n" + "=" * 60)
+    print("EXISTING MLFLOW TRACKING UPDATE FINISHED")
+    print("=" * 60)
+
+    print("Models updated:", updated_count, "/", len(MODEL_NAMES))
+
+    if updated_count != len(MODEL_NAMES):
+
+        print("Warning: Some model runs were not updated.")
+
+    print("No Optuna tuning or model training was performed.")
+
+
+# ============================================================
+# 7. TRAIN AND TRACK ALL MODELS
+# ============================================================
+
+def train_and_track(
+    project_root,
+    client,
+    X_train,
+    X_test,
+    y_train,
+    y_test
+):
+
+    model_dir = project_root / "models"
+    model_dir.mkdir(exist_ok=True)
+
+    print("\nTraining and tuning eight models...")
+
+    training_start = time.perf_counter()
+
+    models, input_features, studies = build_and_compare_models(
+        X_train,
+        y_train
+    )
+
+    total_training_time = (
+        time.perf_counter() - training_start
+    )
+
+    comparison_results = []
+    trained_artifacts = {}
+
+    for model_name, model in models.items():
+
+        print("\n" + "=" * 60)
+        print("Evaluating:", model_name)
+        print("=" * 60)
+
+        results = evaluate_model(
+            model,
+            X_train,
+            X_test,
+            y_train,
+            y_test
+        )
+
+        train_results = results.iloc[0]
+        test_results = results.iloc[1]
+
+        metrics = {
+            "train_mae": float(train_results["MAE"]),
+            "train_rmse": float(train_results["RMSE"]),
+            "train_mse": float(train_results["RMSE"] ** 2),
+            "train_r2": float(train_results["R2 Score"]),
+
+            "test_mae": float(test_results["MAE"]),
+            "test_rmse": float(test_results["RMSE"]),
+            "test_mse": float(test_results["RMSE"] ** 2),
+            "test_r2": float(test_results["R2 Score"])
+        }
+
+        model_parameters = {
+            key: str(value)
+            for key, value in model.named_steps["model"].get_params().items()
+        }
+
+        selected_features = (
+            model.named_steps["feature_selection"].selected_features_
+        )
+
+        model_artifact = {
+            "model": model,
+            "selected_features": selected_features,
+            "input_features": input_features,
+            "target": "addiction_level",
+            "algorithm": model_name
+        }
+
+        model_path = model_dir / f"{model_name}.joblib"
+
+        joblib.dump(model_artifact, model_path)
+
+        with mlflow.start_run(run_name=model_name):
+
+            run_id = mlflow.active_run().info.run_id
+
+            # Common parameters
+            mlflow.log_param("algorithm", model_name)
+            mlflow.log_param("target", "addiction_level")
+            mlflow.log_param("problem_type", "regression")
+            mlflow.log_param("random_state", 42)
+            mlflow.log_param("selected_feature_count", len(selected_features))
+
+            mlflow.log_params({
+                f"model_{key}": value
+                for key, value in model_parameters.items()
+            })
+
+            # Optuna information
+            if model_name in studies:
+
+                study = studies[model_name]
+
+                mlflow.log_param(
+                    "optuna_trials",
+                    len(study.trials)
+                )
+
+                mlflow.log_param("cv_folds", 5)
+
+                mlflow.log_metric(
+                    "best_cv_rmse",
+                    float(-study.best_value)
+                )
+
+                mlflow.log_params({
+                    f"optuna_{key}": str(value)
+                    for key, value in study.best_params.items()
+                })
+
+                trial_seconds = sum(
+                    trial.duration.total_seconds()
+                    for trial in study.trials
+                    if trial.duration is not None
+                )
+
+                mlflow.log_metric(
+                    "optuna_total_trial_duration_seconds",
+                    trial_seconds
+                )
+
+            # Existing performance metrics
+            mlflow.log_metrics(metrics)
+
+            # Total time for the entire eight-model training/tuning phase.
+            # This is NOT an individual model training time.
+            mlflow.log_metric(
+                "all_models_training_and_tuning_time_seconds",
+                total_training_time
+            )
+
+            mlflow.log_param(
+                "individual_training_time_status",
+                "not_measured_separately"
+            )
+
+            # Model and preprocessing identifiers
+            mlflow.log_param("model_id", run_id)
+
+            scaler_id, encoder_id = get_component_ids(model)
+
+            mlflow.log_param("scaler_id", scaler_id)
+            mlflow.log_param("encoder_id", encoder_id)
+
+            mlflow.log_param(
+                "feature_selector_id",
+                get_feature_selector_id(model_artifact)
+            )
+
+            # Model size
+            model_size_mb = model_path.stat().st_size / (1024 ** 2)
+
+            mlflow.log_metric(
+                "model_size_mb",
+                model_size_mb
+            )
+
+            # Prediction time
+            model.predict(X_test.iloc[:1])
+
+            start_time = time.perf_counter()
+
+            for _ in range(3):
+                model.predict(X_test)
+
+            test_time = (
+                time.perf_counter() - start_time
+            ) / 3
+
+            mlflow.log_metric(
+                "test_time_seconds",
+                test_time
+            )
+
+            mlflow.log_metric(
+                "prediction_time_per_sample_ms",
+                test_time / len(X_test) * 1000
+            )
+
+            mlflow.log_metric(
+                "test_sample_count",
+                len(X_test)
+            )
+
+            # Save model artifact in MLflow
+            mlflow.log_artifact(
+                str(model_path),
+                artifact_path="joblib_model"
+            )
+
+            print("\nModel ID:", run_id)
+            print("Scaler ID:", scaler_id)
+            print("Encoder ID:", encoder_id)
+            print("Model size:", round(model_size_mb, 3), "MB")
+            print("Test time:", round(test_time, 6), "seconds")
+
+        comparison_results.append({
+            "Model": model_name,
+            "Train_MAE": metrics["train_mae"],
+            "Train_RMSE": metrics["train_rmse"],
+            "Train_R2": metrics["train_r2"],
+            "Test_MAE": metrics["test_mae"],
+            "Test_RMSE": metrics["test_rmse"],
+            "Test_R2": metrics["test_r2"]
+        })
+
+        trained_artifacts[model_name] = model_artifact
+
+    # Model comparison
+    comparison_df = pd.DataFrame(comparison_results)
+
+    comparison_df = comparison_df.sort_values(
+        by="Test_RMSE",
+        ascending=True
+    ).reset_index(drop=True)
+
+    comparison_path = project_root / "model_comparison.csv"
+
+    try:
+
+        comparison_df.to_csv(
+            comparison_path,
+            index=False
+        )
+
+    except PermissionError:
+
+        comparison_path = (
+            project_root / "model_comparison_new.csv"
+        )
+
+        comparison_df.to_csv(
+            comparison_path,
+            index=False
+        )
+
+        print("Original CSV was locked. Saved a new report instead.")
+
+    print("\nMODEL COMPARISON")
+    print(comparison_df.to_string(index=False))
+
+    # Dedicated comparison run
+    with mlflow.start_run(run_name="Model_Comparison_Report"):
+
+        mlflow.log_artifact(
+            str(comparison_path),
+            artifact_path="comparison_report"
+        )
+
+        mlflow.log_param("total_models", len(models))
+        mlflow.log_param("selection_metric", "test_rmse")
+
+    # Save best model
+    best_model_name = comparison_df.iloc[0]["Model"]
+
+    best_model_artifact = trained_artifacts[best_model_name]
+
+    best_model_path = (
+        model_dir / "best_mobile_addiction_model.joblib"
+    )
+
+    joblib.dump(
+        best_model_artifact,
+        best_model_path
+    )
+
+    print("\nBEST MODEL:", best_model_name)
+    print("Best Test RMSE:", comparison_df.iloc[0]["Test_RMSE"])
+    print("Best model saved:", best_model_path)
+
+    print("\nAll models trained and tracked successfully.")
+
+
+# ============================================================
+# 8. MAIN FUNCTION
+# ============================================================
+
+def main():
+
+    project_root = Path(__file__).resolve().parent
+
+    client = configure_mlflow(project_root)
+
+    X_train, X_test, y_train, y_test = prepare_data()
+
+    if "--update-tracking" in sys.argv:
+
+        update_existing_tracking(
+            project_root,
+            client,
+            X_test
+        )
+
+    else:
+
+        train_and_track(
+            project_root,
+            client,
+            X_train,
+            X_test,
+            y_train,
+            y_test
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,5 @@
 
+import numpy as np
 import pandas as pd
 
 from sklearn.model_selection import train_test_split
@@ -13,6 +14,7 @@ RANDOM_STATE = 42
 
 
 def split_data(df):
+
     # Remove the name column
     df = df.drop(columns=["name"], errors="ignore")
 
@@ -37,13 +39,14 @@ def split_data(df):
 
 def create_preprocessor(X_train):
 
-    # Identify numerical and categorical columns
+    # Identify numerical columns
     numerical_cols = X_train.select_dtypes(
-        include=["int64", "float64"]
+        include=[np.number]
     ).columns.tolist()
 
+    # Identify categorical and Boolean columns
     categorical_cols = X_train.select_dtypes(
-        include=["object", "category"]
+        include=["object", "category", "bool"]
     ).columns.tolist()
 
     # Numerical preprocessing
@@ -58,15 +61,16 @@ def create_preprocessor(X_train):
         ("encoder", OneHotEncoder(handle_unknown="ignore"))
     ])
 
-    # Combine both preprocessing pipelines
+    # Combine preprocessing pipelines
     preprocessor = ColumnTransformer(
         transformers=[
             ("num", numerical_transformer, numerical_cols),
             ("cat", categorical_transformer, categorical_cols)
-        ]
+        ],
+        remainder="drop"
     )
 
-    print("Preprocessor created successfully.")
+    print("\nPreprocessor created successfully.")
     print("Numerical columns:", numerical_cols)
     print("Categorical columns:", categorical_cols)
 

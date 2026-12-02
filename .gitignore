@@ -1,4 +1,4 @@
-# Virtual environment
+# Virtual environments
 myenv/
 venv/
 .venv/
@@ -12,13 +12,24 @@ __pycache__/
 
 # Environment variables
 .env
+.env.*
 
 # MLflow
 mlruns/
+mlflow.db
 
 # IDE
 .vscode/
 .idea/
 
-# Extra model file
-models/best_mobile_addiction_model.pkl
+# Logs
+*.log
+
+# Model artifacts
+models/*.joblib
+!models/Gradient_Boosting.joblib
+models/*.pkl
+
+# Generated comparison reports
+model_comparison.csv
+model_comparison_recovered.csv
